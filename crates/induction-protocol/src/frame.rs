@@ -222,10 +222,14 @@ pub enum Arm {
     StopPoll,
     /// `ctx.stop.clear` — the activation answered the request.
     StopClear,
+    /// `ctx.dispatch` — hand the host a job and read its outcome (aura ADR-0056).
+    /// The payload is the job envelope as the guest assembled it; the host fills
+    /// the submitting booth, so `booth` in the payload is ignored.
+    Dispatch,
 }
 
 impl Arm {
-    pub const ALL: [Arm; 14] = [
+    pub const ALL: [Arm; 15] = [
         Arm::Invoke,
         Arm::IterateStart,
         Arm::IterateNext,
@@ -240,6 +244,7 @@ impl Arm {
         Arm::Schema,
         Arm::StopPoll,
         Arm::StopClear,
+        Arm::Dispatch,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -258,7 +263,8 @@ impl Arm {
             Arm::Schema => "schema",
             Arm::StopPoll => "stop.poll",
             Arm::StopClear => "stop.clear",
-        }
+            Arm::Dispatch => "dispatch",
+            }
     }
 
     /// Does this arm expect a `host_reply`? `emit` is fire-and-forget by
