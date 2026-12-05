@@ -93,7 +93,7 @@ impl FrameBytes {
         // head — are already gone by the time the bytes are put back. Try the path as given
         // first, then each shorter suffix: the first one that resolves is the payload's base.
         for skip in 0..self.path.len() {
-            if let Some(cursor) = walk(data, &self.path[skip..]) {
+            if let Some(cursor) = self.path.get(skip..).and_then(|path| walk(data, path)) {
                 *cursor = cbor_payload(&self.bytes);
                 return true;
             }

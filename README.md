@@ -78,6 +78,16 @@ fn main() -> anyhow::Result<()> {
 (`crates/induction-guest/examples/loop.rs`) that shows the handshake, a ctx
 round trip, an iterate producer and a lifecycle hook.
 
+`run()` owns stdio — one process per link, whose EOF is the end. A guest that is
+reached any other way serves the stream itself: `serve_stream(UnixStream)` runs
+the same loop over a socket this process accepted, and `INDUCTION_ENCODING`
+picks the codec exactly as it does for stdio. Accepting stays the caller's
+business, including the rule that follows from the isolation unit: **one guest
+per connection**. A guest's state is per-connection by construction, so a guest
+serving two connections would be sharing per-user state by accident
+(effector's `examples/resident_booth.rs` is the worked example, and
+`crates/runtime/tests/socket_carrier.rs` is its witness).
+
 ## What the protocol actually carries
 
 - **Process lifecycle** (`induction-host/src/process.rs`): the host spawns the

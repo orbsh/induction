@@ -702,6 +702,29 @@ impl Guest {
         }
     }
 
+    /// Serve ONE connection: the same loop the stdio form runs, over a stream this guest did
+    /// not open.
+    ///
+    /// One guest per connection is the caller's rule, not this crate's, and it is the rule
+    /// ADR-0004's isolation unit implies: the state a guest keeps is per-connection, so a guest
+    /// serving two connections would be sharing per-user state by accident. A resident booth
+    /// therefore builds a fresh guest per accepted connection — which is also why nothing here
+    /// takes a listener.
+    pub fn serve_stream(self, stream: std::os::unix::net::UnixStream) -> anyhow::Result<()> {
+        let out = stream
+            .try_clone()
+            .map_err(|e| anyhow::anyhow!("socket clone for the writer: {e}"))?;
+        match Encoding::from_env() {
+            Encoding::Cbor => self.run_loop(CborReader { reader: stream }, CborWriter { out }),
+            Encoding::Json => self.run_loop(
+                JsonReader {
+                    reader: std::io::BufReader::new(stream),
+                },
+                JsonWriter { out },
+            ),
+        }
+    }
+
     fn run_loop<R, W>(self, mut reader: R, writer: W) -> anyhow::Result<()>
     where
         R: FrameReader,
