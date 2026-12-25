@@ -6,6 +6,8 @@
 //! negative: a host that has no stop bits must SAY SO instead of answering
 //! `false`, because a false "no" is a stop that silently never lands.
 
+#![allow(clippy::panic)]
+
 use induction_host::{HostOps, InvokeCall, OpsFuture, Routed, route_line_tagged};
 use induction_protocol::{Arm, Reply};
 use serde_json::{Value, json};

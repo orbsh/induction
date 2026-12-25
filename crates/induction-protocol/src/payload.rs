@@ -289,19 +289,19 @@ mod tests {
         let doc = cbor_frame(&frame).expect("encodes");
         let nested = doc
             .as_map()
-            .and_then(|m| m.into_iter().next())
+            .and_then(|m| m.iter().next())
             .and_then(|(_, host)| host.as_map())
-            .and_then(|m| m.into_iter().find(|(k, _)| k.as_text() == Some("args")))
+            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("args")))
             .map(|(_, args)| args)
             .expect("host.args");
         let data = nested
             .as_map()
-            .and_then(|m| m.into_iter().find(|(k, _)| k.as_text() == Some("data")))
+            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("data")))
             .map(|(_, v)| v)
             .expect("args.data");
         let inner = data
             .as_map()
-            .and_then(|m| m.into_iter().find(|(k, _)| k.as_text() == Some("data")))
+            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("data")))
             .map(|(_, v)| v)
             .expect("envelope.data");
         assert_eq!(
