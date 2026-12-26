@@ -1,8 +1,8 @@
-//! Opaque payloads: one CBOR document carried as BYTES, through a wire that is
+//! Opaque payloads: one acc variant value carried as BYTES, through a wire that is
 //! otherwise `serde_json::Value`.
 //!
 //! The problem this solves is one sentence long: `serde_json::Value` has no
-//! byte-string variant, so a peer that speaks CBOR cannot put real bytes in a
+//! byte-string variant, so a peer that speaks the binary codec cannot put real bytes in a
 //! frame — and base64 is not a rounding error, it is a third of the payload.
 //!
 //! ## Two spellings of one thing
@@ -10,17 +10,20 @@
 //! An opaque payload has exactly TWO spellings, and which one a frame uses is
 //! decided by the frame's CODEC, never by configuration:
 //!
-//! - **JSON** (`Encoding::Json`): `{"$cbor": "<base64>"}` — a map whose only key
-//!   is [`CBOR_PAYLOAD_KEY`]. JSON has no binary, so text is the only option,
-//!   and this is the spelling every host has read since the axis existed.
-//! - **CBOR** (`Encoding::Cbor`): a **byte string** (`0x5a …`), the bytes
-//!   themselves. No marker, no base64, no expansion.
+//! - **JSON** (`Encoding::Json`): `{"$acc": "<base64>"}` — a map whose only key
+//!   is [`ACC_PAYLOAD_KEY`]. JSON has no binary, so text is the only option.
+//! - **acc** (`Encoding::Acc`): a **variant bytes cell** (type nibble 7), the
+//!   bytes themselves. No marker, no base64, no expansion.
 //!
 //! The marker is therefore not a wart: it is the JSON *mapping* of a bytes
 //! field, the same way protobuf's JSON mapping spells `bytes` as base64 and its
-//! binary form spells it as binary. [`cbor_frame`] performs that mapping on the
+//! binary form spells it as binary. [`encode_acc_value`] performs that mapping on the
 //! way out and [`split_bytes`] on the way in — one place each, so no second
 //! copy of the rule can drift.
+//!
+//! Frames on an acc link are unframed variant values: no version byte (the link
+//! codec is declared through the environment, like JSON lines), and the variant
+//! head carries the payload length so sequential values frame themselves.
 //!
 //! ## The fallback is not optional
 //!
@@ -30,29 +33,30 @@
 //! today's frame field for field. Losing the compactness of one hop is a cost;
 //! losing the frame would be a bug.
 
+use acc::Value as Acc;
 use base64::Engine as _;
 use serde_json::Value;
 
 /// The key an opaque payload rides under in its JSON spelling: an object whose
-/// ONLY key is this one holds base64 of a CBOR document.
-pub const CBOR_PAYLOAD_KEY: &str = "$cbor";
+/// ONLY key is this one holds base64 of the payload's bytes.
+pub const ACC_PAYLOAD_KEY: &str = "$acc";
 
 /// The base64 alphabet, spelled once.
 const BASE64: base64::engine::general_purpose::GeneralPurpose =
     base64::engine::general_purpose::STANDARD;
 
-/// The JSON spelling of one opaque payload: `{"$cbor": "<base64>"}`.
-pub fn cbor_payload(bytes: &[u8]) -> Value {
+/// The JSON spelling of one opaque payload: `{"$acc": "<base64>"}`.
+pub fn acc_payload(bytes: &[u8]) -> Value {
     let mut payload = serde_json::Map::new();
     payload.insert(
-        CBOR_PAYLOAD_KEY.to_string(),
+        ACC_PAYLOAD_KEY.to_string(),
         Value::String(BASE64.encode(bytes)),
     );
     Value::Object(payload)
 }
 
 /// The bytes a value stands for, when it is the JSON spelling: `Some` only for
-/// an object whose ONLY key is [`CBOR_PAYLOAD_KEY`] and whose value is base64.
+/// an object whose ONLY key is [`ACC_PAYLOAD_KEY`] and whose value is base64.
 /// `None` is "not an opaque payload" — never an error, because that is the
 /// majority shape on this wire.
 pub fn payload_bytes(data: &Value) -> Option<Vec<u8>> {
@@ -60,25 +64,25 @@ pub fn payload_bytes(data: &Value) -> Option<Vec<u8>> {
     if object.len() != 1 {
         return None;
     }
-    BASE64.decode(object.get(CBOR_PAYLOAD_KEY)?.as_str()?).ok()
+    BASE64.decode(object.get(ACC_PAYLOAD_KEY)?.as_str()?).ok()
 }
 
 /// One frame's opaque bytes: WHERE they sat and what they were.
 ///
-/// The path is the chain of map keys from the frame's `args` down to the value
+/// The path is the chain of map keys from the frame's root down to the value
 /// the bytes replaced, so a payload nested inside an envelope (gravity's
 /// `{"name":…, "island":…, "data": <blob>}`) keeps its position when it is put
-/// back. Empty path = the bytes WERE the `args` value.
+/// back. Empty path = the bytes WERE the root value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameBytes {
-    /// Map keys from `args` to the value the bytes occupied, outermost first.
+    /// Map keys from the frame root to the value the bytes occupied, outermost first.
     pub path: Vec<String>,
     /// The payload itself.
     pub bytes: Vec<u8>,
 }
 
 impl FrameBytes {
-    /// A payload that occupied `path` inside the frame's `args`.
+    /// A payload that occupied `path` inside the frame.
     pub fn new(path: Vec<String>, bytes: Vec<u8>) -> Self {
         Self { path, bytes }
     }
@@ -94,7 +98,7 @@ impl FrameBytes {
         // first, then each shorter suffix: the first one that resolves is the payload's base.
         for skip in 0..self.path.len() {
             if let Some(cursor) = self.path.get(skip..).and_then(|path| walk(data, path)) {
-                *cursor = cbor_payload(&self.bytes);
+                *cursor = acc_payload(&self.bytes);
                 return true;
             }
         }
@@ -113,44 +117,84 @@ fn walk<'a>(data: &'a mut Value, path: &[String]) -> Option<&'a mut Value> {
 
 // ------------------------------------------------------------ the codec --
 
-/// One CBOR frame document as the wire's two halves: the JSON-shaped value and
+/// One JSON-shaped value as an acc variant value, with every
+/// `{"$acc": "<base64>"}` mapping replaced by a byte cell. Non-negative
+/// integers become `Uint`, negative ones `Int` (the exact inverse of [`split_bytes`]);
+/// the acc JSON-text boundary's text spelling for wide integers is not used here
+/// because this conversion is lossless for every `u64`/`i64`.
+fn to_acc_value(value: &Value) -> Result<Acc, String> {
+    Ok(match value {
+        Value::Null => Acc::Null,
+        Value::Bool(b) => Acc::Bool(*b),
+        Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Acc::Uint(u)
+            } else if let Some(i) = n.as_i64() {
+                Acc::Int(i)
+            } else if let Some(f) = n.as_f64() {
+                Acc::Float(f)
+            } else {
+                return Err(format!("number {n} has no acc form"));
+            }
+        }
+        Value::String(s) => Acc::Str(s.clone()),
+        Value::Array(items) => Acc::List(
+            items
+                .iter()
+                .map(to_acc_value)
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        Value::Object(map) => {
+            if let Some(bytes) = payload_bytes(value) {
+                return Ok(Acc::Bytes(bytes));
+            }
+            let mut pairs = Vec::with_capacity(map.len());
+            for (key, item) in map {
+                pairs.push((key.clone(), to_acc_value(item)?));
+            }
+            Acc::Map(pairs)
+        }
+    })
+}
+
+/// One JSON-shaped value as acc variant bytes: `$acc` mappings become native
+/// byte cells; no version byte (the link codec is declared, and the variant head
+/// is self-delimiting).
+pub fn encode_acc_value(value: &Value) -> Result<Vec<u8>, String> {
+    let acc = to_acc_value(value)?;
+    acc::encode_value_bytes(&acc).map_err(|e| format!("value is not encodable as acc: {e}"))
+}
+
+/// One acc variant value as the wire's two halves: the JSON-shaped value and
 /// the opaque bytes it carried, if any.
 ///
-/// CBOR is a superset of JSON's data model, so every frame that existed before
-/// bytes existed maps 1:1 — the byte string is the one variant with no JSON
-/// counterpart, and it is lifted OUT of the tree (leaving `null` where it sat)
-/// instead of failing the decode, which is what a `Value`-typed reader does
-/// today.
-///
-/// Two shapes are refused, and both were refused before this function existed:
-/// a non-text map key (JSON objects are string-keyed) and an integer outside
-/// JSON's range. A TAG is its content — CBOR's tag is transport metadata, not
-/// data, and the JSON data model has no place for it.
-pub fn split_bytes(doc: ciborium::Value) -> Result<(Value, Option<FrameBytes>), String> {
+/// acc's variant layer maps 1:1 onto `serde_json::Value` (null, bool, int/uint,
+/// float, string, arrays, string-keyed ordered maps); the ONE variant with no
+/// JSON counterpart is the byte cell, and it is lifted OUT of the tree (leaving
+/// `null` where it sat) instead of failing the decode, which is what a
+/// `Value`-typed reader does today.
+pub fn split_bytes(value: Acc) -> Result<(Value, Option<FrameBytes>), String> {
     let mut lifted: Option<FrameBytes> = None;
     let mut path: Vec<String> = Vec::new();
-    let value = to_json(doc, &mut path, &mut lifted)?;
+    let value = to_json(value, &mut path, &mut lifted)?;
     Ok((value, lifted))
 }
 
 fn to_json(
-    value: ciborium::Value,
+    value: Acc,
     path: &mut Vec<String>,
     lifted: &mut Option<FrameBytes>,
 ) -> Result<Value, String> {
-    use ciborium::Value as Cbor;
     Ok(match value {
-        Cbor::Null => Value::Null,
-        Cbor::Bool(b) => Value::Bool(b),
-        Cbor::Integer(i) => i64::try_from(i)
-            .map(Value::from)
-            .or_else(|_| u64::try_from(i).map(Value::from))
-            .map_err(|_| format!("integer {i:?} is outside JSON's range"))?,
-        Cbor::Float(f) => serde_json::Number::from_f64(f)
+        Acc::Null => Value::Null,
+        Acc::Bool(b) => Value::Bool(b),
+        Acc::Uint(u) => Value::from(u),
+        Acc::Int(i) => Value::from(i),
+        Acc::Float(f) => serde_json::Number::from_f64(f)
             .map(Value::Number)
             .ok_or_else(|| format!("float {f} has no JSON form"))?,
-        Cbor::Text(t) => Value::String(t),
-        Cbor::Bytes(bytes) => {
+        Acc::Str(s) => Value::String(s),
+        Acc::Bytes(bytes) => {
             if lifted.is_some() {
                 return Err("one frame may carry at most one byte payload".to_string());
             }
@@ -159,18 +203,15 @@ fn to_json(
             // walkable (a host that reads the path still finds a value there).
             Value::Null
         }
-        Cbor::Array(items) => Value::Array(
+        Acc::List(items) => Value::Array(
             items
                 .into_iter()
                 .map(|item| to_json(item, path, lifted))
                 .collect::<Result<Vec<_>, _>>()?,
         ),
-        Cbor::Map(entries) => {
+        Acc::Map(pairs) => {
             let mut object = serde_json::Map::new();
-            for (key, item) in entries {
-                let Cbor::Text(key) = key else {
-                    return Err("map key is not text (JSON objects are string-keyed)".to_string());
-                };
+            for (key, item) in pairs {
                 path.push(key.clone());
                 let item = to_json(item, path, lifted);
                 path.pop();
@@ -178,75 +219,18 @@ fn to_json(
             }
             Value::Object(object)
         }
-        // A tag is transport metadata (a content type, a big-number marker):
-        // the JSON data model has no counterpart, so the VALUE is what it means.
-        Cbor::Tag(_, inner) => to_json(*inner, path, lifted)?,
-        // `Value` is `#[non_exhaustive]`: a variant this build does not know is a
-        // decoder older than its peer, and saying so beats guessing.
-        other => return Err(format!("unsupported CBOR value: {other:?}")),
     })
 }
 
-/// One JSON-shaped frame as a CBOR document, with every `{"$cbor": "<base64>"}`
-/// mapping replaced by the byte string it stands for.
-///
-/// This is the WRITE half of [`split_bytes`], and the reason a guest needs no
-/// new API to send real bytes: the payload it already builds (`cbor_payload`,
-/// the JSON mapping) becomes a byte string on a CBOR link and stays text on a
-/// JSON one. A marker whose base64 does not decode is left exactly as the
-/// caller wrote it — the writer is not the place to swallow a malformed
-/// payload.
-pub fn cbor_frame(frame: &Value) -> Result<ciborium::Value, String> {
-    let mut doc = ciborium::Value::serialized(frame)
-        .map_err(|e| format!("frame is not encodable as CBOR: {e}"))?;
-    substitute(&mut doc);
-    Ok(doc)
-}
-
-/// Does this value contain the JSON mapping anywhere? The writer asks first, so
-/// a frame with no payload pays nothing but the scan (no tree rebuild).
-pub fn carries_payload(value: &Value) -> bool {
-    match value {
-        Value::Object(map) => {
-            if map.len() == 1
-                && map
-                    .get(CBOR_PAYLOAD_KEY)
-                    .is_some_and(|v| v.as_str().is_some_and(|s| BASE64.decode(s).is_ok()))
-            {
-                return true;
-            }
-            map.values().any(carries_payload)
-        }
-        Value::Array(items) => items.iter().any(carries_payload),
-        _ => false,
+/// One acc variant value from `bytes`, exactly: trailing bytes are refused.
+pub fn decode_acc_value(bytes: &[u8]) -> Result<(Value, Option<FrameBytes>), String> {
+    let mut reader = acc::Reader::new(bytes);
+    let value = <Acc as acc::Decode>::decode(&mut reader)
+        .map_err(|e| format!("malformed acc value: {e}"))?;
+    if reader.remaining() != 0 {
+        return Err("trailing bytes after acc value".to_string());
     }
-}
-
-fn substitute(value: &mut ciborium::Value) {
-    use ciborium::Value as Cbor;
-    match value {
-        Cbor::Map(entries) => {
-            let mapping = match entries.as_slice() {
-                [(Cbor::Text(key), Cbor::Text(text))] if key == CBOR_PAYLOAD_KEY => {
-                    BASE64.decode(text).ok()
-                }
-                _ => None,
-            };
-            if let Some(bytes) = mapping {
-                *value = Cbor::Bytes(bytes);
-                return;
-            }
-            for (_, item) in entries.iter_mut() {
-                substitute(item);
-            }
-        }
-        Cbor::Array(items) => {
-            for item in items.iter_mut() {
-                substitute(item);
-            }
-        }
-        _ => {}
-    }
+    split_bytes(value)
 }
 
 #[cfg(test)]
@@ -258,8 +242,8 @@ mod tests {
     #[test]
     fn the_json_spelling_round_trips() {
         let bytes = vec![0u8, 1, 2, 254, 255];
-        let spelled = cbor_payload(&bytes);
-        assert_eq!(spelled, json!({ "$cbor": "AAEC/v8=" }));
+        let spelled = acc_payload(&bytes);
+        assert_eq!(spelled, json!({ "$acc": "AAEC/v8=" }));
         assert_eq!(payload_bytes(&spelled), Some(bytes));
     }
 
@@ -267,51 +251,35 @@ mod tests {
     /// non-base64 value, is ordinary data.
     #[test]
     fn only_the_exact_shape_is_a_payload() {
-        assert_eq!(payload_bytes(&json!({ "$cbor": "AA==", "x": 1 })), None);
-        assert_eq!(payload_bytes(&json!({ "$cbor": "not base64!" })), None);
+        assert_eq!(payload_bytes(&json!({ "$acc": "AA==", "x": 1 })), None);
+        assert_eq!(payload_bytes(&json!({ "$acc": "not base64!" })), None);
         assert_eq!(payload_bytes(&json!([1, 2, 3])), None);
         assert_eq!(payload_bytes(&json!("AA==")), None);
     }
 
-    /// A frame that carries the mapping writes a REAL BYTE STRING, at the same
-    /// position, and decodes back to the bytes — no base64 on the CBOR wire.
+    /// A frame that carries the mapping writes a REAL BYTE cell at the same position —
+    /// no base64 on the acc wire — and the read half lifts it back out at its path.
     #[test]
-    fn a_cbor_frame_carries_the_bytes_not_the_base64() {
-        let content = vec![0xa1u8, 0x61, 0x78, 0x01];
+    fn an_acc_frame_carries_the_bytes_not_the_base64() {
+        let content = vec![0x01u8, 0x61, 0x78, 0x01];
         let frame = json!({
             "host": { "type": "emit", "args": {
                 "event": "ui:turn.done",
-                "data": { "name": "ui:turn.done", "island": "i", "data": cbor_payload(&content) },
+                "data": { "name": "ui:turn.done", "island": "i", "data": acc_payload(&content) },
             }},
         });
-        assert!(carries_payload(&frame));
-
-        let doc = cbor_frame(&frame).expect("encodes");
-        let nested = doc
-            .as_map()
-            .and_then(|m| m.iter().next())
-            .and_then(|(_, host)| host.as_map())
-            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("args")))
-            .map(|(_, args)| args)
-            .expect("host.args");
-        let data = nested
-            .as_map()
-            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("data")))
-            .map(|(_, v)| v)
-            .expect("args.data");
-        let inner = data
-            .as_map()
-            .and_then(|m| m.iter().find(|(k, _)| k.as_text() == Some("data")))
-            .map(|(_, v)| v)
-            .expect("envelope.data");
-        assert_eq!(
-            inner.as_bytes().map(Vec::as_slice),
-            Some(content.as_slice()),
-            "the payload is a CBOR byte string, not the base64 mapping: {inner:?}"
+        let wire = encode_acc_value(&frame).expect("encodes");
+        let base64 = acc_payload(&content)[ACC_PAYLOAD_KEY]
+            .as_str()
+            .expect("base64 text")
+            .as_bytes()
+            .to_vec();
+        assert!(
+            !wire.windows(base64.len()).any(|w| w == base64.as_slice()),
+            "the wire must carry bytes, not the base64 spelling"
         );
 
-        // And the read half lifts it back out, at its path.
-        let (value, lifted) = split_bytes(doc).expect("splits");
+        let (value, lifted) = decode_acc_value(&wire).expect("decodes");
         let lifted = lifted.expect("the frame carried bytes");
         assert_eq!(lifted.bytes, content);
         assert_eq!(lifted.path, vec!["host", "args", "data", "data"]);
@@ -324,13 +292,14 @@ mod tests {
     #[test]
     fn embedding_the_bytes_reproduces_the_json_frame() {
         let content = vec![9u8, 8, 7];
-        let original = json!({ "name": "e", "data": cbor_payload(&content) });
-        let doc = cbor_frame(&json!({ "wrapped": original })).expect("encodes");
-        let (value, lifted) = split_bytes(doc).expect("splits");
+        let original = json!({ "name": "e", "data": acc_payload(&content) });
+        let wrapped = json!({ "wrapped": original });
+        let wire = encode_acc_value(&wrapped).expect("encodes");
+        let (value, lifted) = decode_acc_value(&wire).expect("decodes");
         let lifted = lifted.expect("bytes");
         let mut data = value;
         assert!(lifted.embed(&mut data));
-        assert_eq!(data, json!({ "wrapped": original }));
+        assert_eq!(data, wrapped);
     }
 
     /// Every frame that existed before bytes existed converts 1:1 — the
@@ -343,10 +312,9 @@ mod tests {
             "event": "e",
             "args": { "a": [1, 2.5, true, null, "t"], "b": { "c": -3 } },
         });
-        let doc = cbor_frame(&frame).expect("encodes");
-        let (back, lifted) = split_bytes(doc).expect("splits");
+        let wire = encode_acc_value(&frame).expect("encodes");
+        let (back, lifted) = decode_acc_value(&wire).expect("decodes");
         assert!(lifted.is_none());
         assert_eq!(back, frame);
-        assert!(!carries_payload(&frame));
     }
 }

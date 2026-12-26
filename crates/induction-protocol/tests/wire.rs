@@ -355,7 +355,7 @@ fn schema_rich_form_round_trips_and_subscription_is_exact() {
 fn encoding_declaration_is_wire_visible() {
     // The guest selects its codec from the env var only — never from argv.
     assert_eq!(Encoding::from_env(), Encoding::Json); // unset in the test env
-    assert_eq!(Encoding::Cbor.as_str(), "cbor");
+    assert_eq!(Encoding::Acc.as_str(), "acc");
     // …and it is a SERIALIZED declaration: hosts carry it in their own
     // control frames (effector's ToolCall, aura's persisted booth record),
     // so the serde spelling is frozen here — one enum, no second copy.
@@ -364,12 +364,18 @@ fn encoding_declaration_is_wire_visible() {
         serde_json::json!("json")
     );
     assert_eq!(
-        serde_json::to_value(Encoding::Cbor).unwrap(),
-        serde_json::json!("cbor")
+        serde_json::to_value(Encoding::Acc).unwrap(),
+        serde_json::json!("acc")
     );
     assert_eq!(
+        serde_json::from_value::<Encoding>(serde_json::json!("acc")).unwrap(),
+        Encoding::Acc
+    );
+    // `cbor` is the retired spelling of the binary codec: accepted on input as
+    // `acc` (persisted declarations from before the swap), never written.
+    assert_eq!(
         serde_json::from_value::<Encoding>(serde_json::json!("cbor")).unwrap(),
-        Encoding::Cbor
+        Encoding::Acc
     );
 }
 

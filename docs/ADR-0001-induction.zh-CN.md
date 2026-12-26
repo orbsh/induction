@@ -26,7 +26,7 @@
 
 依赖白名单（由工作区文件明文声明、评审把关）：
 
-- `induction-protocol` —— `serde`、`serde_json`、`ciborium`，仅此，永远如此。
+- `induction-protocol` —— `serde`、`serde_json`、`acc`、`base64`，仅此，永远如此（ADR-0004 用 `acc` 取代了 `ciborium`：链路的二进制 codec 是 acc 的 variant 层）。
 - `induction-guest` —— 上述 + `anyhow`。
 - `induction-host` —— protocol + `tokio`（rt/io/process/sync/time）+ `libc`（一次 `prctl` 调用）。
 
@@ -42,7 +42,7 @@
 
 ### 3. 线契约的规范选择（已落地形态的并集，取一种拼法）
 
-- **编解码** —— 父进程通过 `INDUCTION_ENCODING` 声明（`"json"`|`"cbor"`；缺失或未知 → json；坏值永不导致会话失败）。走环境变量而不是 argv：fifo 形态的 spawn spec 传的是作者自己的参数。
+- **编解码** —— 父进程通过 `INDUCTION_ENCODING` 声明（`"json"`|`"acc"`；缺失或未知 → json；坏值永不导致会话失败；`cbor` 是二进制 codec 的已退役拼写，解析为 `acc`——ADR-0004）。走环境变量而不是 argv：fifo 形态的 spawn spec 传的是作者自己的参数。
 - **臂** —— ADR-0043 的 ctx 成员，以点分方法路径逐字采用（`invoke`、`iterate.start/next/dispose`、`store`、`emit`、`timer.register/cancel`、`queue.depth/skip_to_head`、`schema`）。由测试锁定。
 - **`host_reply` 错误键** —— 规范为 `error`；mudra 在 Induction 之前的 `err` 拼法在解码侧容忍，使改名窗口内已运行的配对不中断。
 - **schema** —— 富形态（`receives` / `wildcard_receives` / `hooks` / `storage`）为规范；扁平 `{"on": […]}` 拼法在解码侧接受。两条声明路径都有类型且都由 guest 应答：加载期握手（`initialize` → `hello`），以及拉取形态（一个 event 为 `interface_schema` 的 `call`，上传期 introspection 需要的也是它）。

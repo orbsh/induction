@@ -20,9 +20,9 @@ concurrently with `Guest::concurrent(true)`.
 
 | crate | what it carries | dependencies |
 | --- | --- | --- |
-| `induction-protocol` | frames, ctx arm names, tier vocabulary, schema surface, codec declaration | `serde`, `serde_json`, `ciborium` |
+| `induction-protocol` | frames, ctx arm names, tier vocabulary, schema surface, codec declaration | `serde`, `serde_json`, `acc`, `base64` |
 | `induction-host` | session I/O with budgets, ctx-arm routing (`HostOps`), process adapter (PDEATHSIG + `kill_on_drop`), constant-backoff supervisor | protocol + `tokio` + `libc` |
-| `induction-guest` | the Rust guest face: `Guest` builder, typed `Ctx`, main loop, dispatch, schema answer | protocol + `serde_json` + `ciborium` + `anyhow` |
+| `induction-guest` | the Rust guest face: `Guest` builder, typed `Ctx`, main loop, dispatch, schema answer | protocol + `serde_json` + `acc` + `anyhow` |
 
 ## The minimal host
 
@@ -113,10 +113,12 @@ serving two connections would be sharing per-user state by accident
   IS a stream whose first reply is terminal (ADR-0036) — one wire shape for
   both, stream association derived from `done`, not from a `stream_id` field.
 - **Codec declaration** (`encoding.rs`): `INDUCTION_ENCODING` env (`json` |
-  `cbor`; absent or unknown falls back to json — a bad value never fails a
+  `acc`; absent or unknown falls back to json — a bad value never fails a
   session), one encoding per session's life, never per frame. It crosses as an
   env, never as an argv: fifo-shaped spawn specs pass exactly the author's
   own arguments, and a runtime-appended argv would break the author's arity.
+  `cbor` is the retired spelling of the binary codec: parsed as `acc`, never
+  emitted (ADR-0004).
 - **Budgets and the driver** (`session.rs`, `supervise.rs`): handshake and
   writes always carry a budget (defaults 5s; a write stall = the frame did
   not land — a host keeping a cursor must not advance it). Reads have two
@@ -135,16 +137,20 @@ serving two connections would be sharing per-user state by accident
   transport-independent arm dispatch with ONE home, so each host shapes its
   own codec on top (WS id-paired, pipe in-band).
 
-## Can stdout carry binary? (CBOR)
+## Can stdout carry binary? (acc)
 
-Yes — CBOR is a shipped encoding, not an aspiration. `CborCodec` writes
-`ciborium` documents straight to stdout and reads stdin the same way. CBOR is
-**self-delimiting**: each document carries its own length information, so the
-parser knows where it ends — no newline framing (that is the JSON mode's
-device) and no length prefix. Documents are simply written back to back. The
-host declares `Encoding::Cbor` (crossing to the child via the env), both
-sides use the same codec. For a high-frequency small-frame stream (token
-deltas), CBOR skips the per-frame JSON quoting/escaping overhead.
+Yes — `acc` is the binary encoding (ADR-0004 replaced CBOR with it). The guest's
+`AccWriter` writes one acc variant value per frame straight to stdout and
+`AccReader` reads stdin the same way. A variant value is **self-delimiting**:
+its head carries the payload length, so the parser knows where it ends — no
+newline framing (that is the JSON mode's device) and no length prefix, and no
+version byte (the codec is declared per link through the env). Values are
+simply written back to back. The host declares `Encoding::Acc` (crossing to the
+child via the env), both sides use the same codec. An opaque payload
+(`Ctx::emit_bytes`) rides as a native variant byte cell on an acc link and as
+`{"$acc": "<base64>"}` on a JSON link. The same value model (null/bool/ints/
+f64/str/bytes/array/string-keyed map) is what fluxen, okm, effector and aura
+already use, so there is no second binary format in the stack.
 
 ## Tests
 

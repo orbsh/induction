@@ -64,7 +64,7 @@ pub use frame::{
     IterateKind, Reply, ResultFrame, parse_guest_line, parse_guest_value, parse_host_reply,
 };
 pub use payload::{
-    CBOR_PAYLOAD_KEY, FrameBytes, carries_payload, cbor_frame, cbor_payload, payload_bytes,
+    ACC_PAYLOAD_KEY, FrameBytes, acc_payload, decode_acc_value, encode_acc_value, payload_bytes,
     split_bytes,
 };
 pub use schema::{Hello, SCHEMA_EVENT, Schema, initialize_line};

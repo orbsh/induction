@@ -481,35 +481,68 @@ async fn a_guest_reads_the_stop_bit_the_host_holds() {
     process.kill();
 }
 
-/// The guest's CBOR codec, over a real process. The parent here is hand-written
-/// (ciborium straight onto the pipes) rather than `induction-host`: the host
-/// link's writer is JSON-lines by contract, so the CBOR parent a deployment
+/// The guest's acc codec, over a real process. The parent here is hand-written
+/// (acc values straight onto the pipes) rather than `induction-host`: the host
+/// link's writer is JSON-lines by contract, so the acc parent a deployment
 /// uses is the CARRIER that declares the codec — this test speaks what that
-/// carrier speaks. Without it the guest's CBOR loop has no real-process
+/// carrier speaks. Without it the guest's acc loop has no real-process
 /// coverage at all (`wire.rs` locks the declaration, not the loop; the
 /// hand-written loop shape that rides the same body is likewise only reached
 /// here).
 #[test]
-fn the_cbor_codec_carries_the_same_shapes_over_a_real_process() {
-    use std::io::Write;
+fn the_acc_codec_carries_the_same_shapes_over_a_real_process() {
+    use std::io::{Read, Write};
     use std::process::{Command, Stdio};
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_loop_guest"))
-        .env("INDUCTION_ENCODING", "cbor")
+        .env("INDUCTION_ENCODING", "acc")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("spawn the guest fixture in CBOR mode");
+        .expect("spawn the guest fixture in acc mode");
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = child.stdout.take().expect("stdout");
+    let mut pending: Vec<u8> = Vec::new();
+
+    // One acc value from the stream: grow the buffer byte by byte until a whole
+    // self-delimiting value is there, then hand back the JSON-shaped frame.
+    fn next_frame(stdout: &mut impl Read, pending: &mut Vec<u8>) -> Value {
+        loop {
+            let decoded = {
+                let mut r = acc::Reader::new(pending);
+                match <acc::Value as acc::Decode>::decode(&mut r) {
+                    Ok(value) => Some(Ok((value, r.position()))),
+                    Err(acc::Error::Eof) => None,
+                    Err(e) => Some(Err(e)),
+                }
+            };
+            match decoded {
+                Some(Ok((value, used))) => {
+                    let (frame, _) = induction_protocol::split_bytes(value).expect("splits");
+                    pending.drain(..used);
+                    return frame;
+                }
+                Some(Err(e)) => panic!("malformed acc frame: {e}"),
+                None => {
+                    let mut one = [0u8; 1];
+                    match stdout.read(&mut one) {
+                        Ok(0) => panic!("guest ended stdout mid-frame"),
+                        Ok(_) => pending.push(one[0]),
+                        Err(e) => panic!("read stdout: {e}"),
+                    }
+                }
+            }
+        }
+    }
 
     // One request document out; host frames serviced inline (the carrier's
     // exchange loop); the result value back. `emit` carries no reply.
     let mut call = |frame: Value, answer: Option<Value>| -> Value {
-        ciborium::ser::into_writer(&frame, &mut stdin).expect("cbor encode");
+        let bytes = induction_protocol::encode_acc_value(&frame).expect("acc encode");
+        stdin.write_all(&bytes).expect("write frame");
         stdin.flush().unwrap();
         loop {
-            let v: Value = ciborium::de::from_reader(&mut stdout).expect("a frame document");
+            let v = next_frame(&mut stdout, &mut pending);
             if let Some(host) = v.get("host") {
                 if host.get("type").and_then(Value::as_str) == Some("emit") {
                     continue; // fire-and-forget by contract
@@ -517,7 +550,8 @@ fn the_cbor_codec_carries_the_same_shapes_over_a_real_process() {
                 let reply = json!({
                     "host_reply": { "ok": answer.clone().expect("unexpected ctx call") }
                 });
-                ciborium::ser::into_writer(&reply, &mut stdin).expect("cbor encode");
+                let bytes = induction_protocol::encode_acc_value(&reply).expect("acc encode");
+                stdin.write_all(&bytes).expect("write reply");
                 stdin.flush().unwrap();
                 continue;
             }
@@ -525,7 +559,7 @@ fn the_cbor_codec_carries_the_same_shapes_over_a_real_process() {
         }
     };
 
-    // The pull form of the declaration, from the same registry, under CBOR.
+    // The pull form of the declaration, from the same registry, under acc.
     let schema = call(
         CallFrame::call(1, "interface_schema", Value::Null).to_value(),
         None,

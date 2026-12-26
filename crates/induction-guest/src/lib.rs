@@ -166,16 +166,15 @@ impl Ctx<'_> {
     /// second output mode: a guest assembles its content once (a `Value`) and hands it
     /// here in whichever encoding the deployment asked for.
     ///
-    /// `emit` is untouched, so every existing caller keeps the exact frame it had. On a CBOR
-    /// link these bytes go out as a CBOR BYTE STRING ([`cbor_payload`]'s JSON spelling is what
-    /// [`CborWriter`] resolves into one); on a JSON link — the fallback, because JSON text
-    /// cannot hold binary — they ride as `{"$cbor": "<base64>"}`.
+    /// `emit` is untouched, so every existing caller keeps the exact frame it had. On an acc
+    /// link these bytes go out as a variant BYTE CELL (type nibble 7); on a JSON link — the
+    /// fallback, because JSON text cannot hold binary — they ride as `{"$acc": "<base64>"}`.
     ///
     /// The receiver tells the two apart with no out-of-band configuration: encoded content
-    /// arrives as an object whose ONLY key is [`CBOR_PAYLOAD_KEY`], and a CBOR peer's lift
+    /// arrives as an object whose ONLY key is [`ACC_PAYLOAD_KEY`], and an acc peer's lift
     /// says the same thing with the bytes in hand.
     pub fn emit_bytes(&mut self, event: &str, bytes: &[u8]) -> anyhow::Result<()> {
-        self.emit(event, cbor_payload(bytes))
+        self.emit(event, acc_payload(bytes))
     }
 
     /// `ctx.dispatch` — hand the host a job and read its outcome (aura ADR-0056).
@@ -306,19 +305,19 @@ impl Ctx<'_> {
 
 // ---------------------------------------------------- content codec --
 
-// The payload spelling (the `$cbor` key, its base64 JSON mapping, and the reverse read)
+// The payload spelling (the `$acc` key, its base64 JSON mapping, and the reverse read)
 // lives in the protocol crate now — one home, because gravity's booth, prism's funnel and
-// this facade all read it. A CBOR link writes a real BYTE STRING for it; JSON text cannot
+// this facade all read it. An acc link writes a real BYTE CELL for it; JSON text cannot
 // hold binary, so a JSON link keeps the base64 mapping. Same payload, two spellings,
 // chosen by the codec the deployment declared — never by configuration.
-pub use induction_protocol::{CBOR_PAYLOAD_KEY, cbor_payload, payload_bytes};
+pub use induction_protocol::{ACC_PAYLOAD_KEY, acc_payload, payload_bytes};
 
 // ------------------------------------------------------------ channel --
 
 /// How a `Value` crosses the pipe inbound. The shape under both codecs is
-/// identical; only the framing differs (JSON = text lines, CBOR =
-/// self-delimited documents, so sequential decodes on the blocking reader land
-/// document-by-document).
+/// identical; only the framing differs (JSON = text lines, acc =
+/// self-delimiting variant values, so sequential decodes on the blocking reader land
+/// value-by-value).
 trait FrameReader {
     fn read(&mut self) -> Option<Value>;
 }
@@ -355,45 +354,75 @@ impl<W: Write + Send> FrameWriter for JsonWriter<W> {
     }
 }
 
-struct CborReader<R: std::io::Read> {
+struct AccReader<R: std::io::Read> {
     reader: R,
+    buf: Vec<u8>,
 }
 
-impl<R: std::io::Read> FrameReader for CborReader<R> {
-    fn read(&mut self) -> Option<Value> {
-        // Read the tree with bytes intact, then put an opaque payload back into its JSON
-        // spelling: a `Value`-typed reader has no other way to hold binary, and this is the
-        // exact shape a JSON link carries. Reading a frame a CBOR peer wrote therefore yields
-        // the frame its JSON peer would have written — the codec is a transport fact, not a
-        // difference the frame's consumers can see.
-        let doc = ciborium::de::from_reader::<ciborium::Value, _>(&mut self.reader).ok()?;
-        let (mut frame, bytes) = induction_protocol::split_bytes(doc).ok()?;
-        if let Some(bytes) = bytes
-            && !bytes.embed(&mut frame)
-        {
-            return None;
+impl<R: std::io::Read> AccReader<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: Vec::new(),
         }
-        Some(frame)
     }
 }
 
-struct CborWriter<W: Write> {
+impl<R: std::io::Read> FrameReader for AccReader<R> {
+    fn read(&mut self) -> Option<Value> {
+        loop {
+            // Decode one variant value from the front of the buffer. `Eof` means the value is
+            // not complete yet, not that the link ended: read more bytes and try again.
+            let decoded = {
+                let mut r = acc::Reader::new(&self.buf);
+                match <acc::Value as acc::Decode>::decode(&mut r) {
+                    Ok(value) => Some(Ok((value, r.position()))),
+                    Err(acc::Error::Eof) => None,
+                    Err(e) => Some(Err(e)),
+                }
+            };
+            match decoded {
+                Some(Ok((value, used))) => {
+                    let (mut frame, bytes) = induction_protocol::split_bytes(value).ok()?;
+                    if let Some(bytes) = bytes
+                        && !bytes.embed(&mut frame)
+                    {
+                        return None;
+                    }
+                    self.buf.drain(..used);
+                    return Some(frame);
+                }
+                Some(Err(e)) => {
+                    eprintln!("[induction-guest] malformed acc frame: {e}");
+                    return None;
+                }
+                None => {
+                    let mut chunk = [0u8; 8192];
+                    match self.reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => return None,
+                        Ok(n) => {
+                            let taken = chunk.get(..n)?;
+                            self.buf.extend_from_slice(taken);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct AccWriter<W: Write> {
     out: W,
 }
 
-impl<W: Write + Send> FrameWriter for CborWriter<W> {
+impl<W: Write + Send> FrameWriter for AccWriter<W> {
     fn write(&mut self, v: &Value) -> anyhow::Result<()> {
-        // A frame with an opaque payload writes the BYTE STRING, not its base64 JSON spelling
-        // ([`induction_protocol::cbor_frame`] does the substitution). This is the whole reason
-        // `emit_bytes` needs no new API: the payload the caller builds — `cbor_payload`, the
-        // JSON mapping — becomes real bytes on a CBOR link and stays text on a JSON one. A
-        // frame with no payload skips the tree rebuild entirely and goes out exactly as before.
-        if induction_protocol::carries_payload(v) {
-            let doc = induction_protocol::cbor_frame(v).map_err(anyhow::Error::msg)?;
-            ciborium::ser::into_writer(&doc, &mut self.out)?;
-        } else {
-            ciborium::ser::into_writer(v, &mut self.out)?;
-        }
+        // A frame with an opaque payload writes the BYTE CELL, not its base64 JSON spelling
+        // ([`induction_protocol::encode_acc_value`] does the substitution). This is the whole
+        // reason `emit_bytes` needs no new API: the payload the caller builds — `acc_payload`,
+        // the JSON mapping — becomes real bytes on an acc link and stays text on a JSON one.
+        let bytes = induction_protocol::encode_acc_value(v).map_err(anyhow::Error::msg)?;
+        self.out.write_all(&bytes)?;
         self.out.flush()?;
         Ok(())
     }
@@ -683,11 +712,9 @@ impl Guest {
     pub fn run(self) -> anyhow::Result<()> {
         let _ = ENCODING_ENV;
         match Encoding::from_env() {
-            Encoding::Cbor => self.run_loop(
-                CborReader {
-                    reader: std::io::stdin(),
-                },
-                CborWriter {
+            Encoding::Acc => self.run_loop(
+                AccReader::new(std::io::stdin()),
+                AccWriter {
                     out: std::io::stdout(),
                 },
             ),
@@ -715,7 +742,7 @@ impl Guest {
             .try_clone()
             .map_err(|e| anyhow::anyhow!("socket clone for the writer: {e}"))?;
         match Encoding::from_env() {
-            Encoding::Cbor => self.run_loop(CborReader { reader: stream }, CborWriter { out }),
+            Encoding::Acc => self.run_loop(AccReader::new(stream), AccWriter { out }),
             Encoding::Json => self.run_loop(
                 JsonReader {
                     reader: std::io::BufReader::new(stream),
@@ -951,7 +978,7 @@ pub use induction_protocol::{Arm as CtxArm, SCHEMA_EVENT as SCHEMA_EVENT_NAME};
 #[cfg(test)]
 mod tests {
     //! The codec axis, proved where it is built: one content value, sent through BOTH
-    //! `emit` paths over a REAL CborWriter/CborReader pair (the pipe a deployed guest
+    //! `emit` paths over a REAL AccWriter/AccReader pair (the pipe a deployed guest
     //! has), and the two decoded contents compared for EQUALITY — not merely for parsing.
 
     use super::*;
@@ -983,9 +1010,9 @@ mod tests {
 
     /// Drive one ctx over a fresh channel, run `f`, and hand back every frame the pipe
     /// received, decoded the way the guest's own reader decodes them.
-    fn emit_through_cbor_pipe(f: impl FnOnce(&mut Ctx)) -> Vec<Value> {
+    fn emit_through_acc_pipe(f: impl FnOnce(&mut Ctx)) -> Vec<Value> {
         let sink = Sink::default();
-        let channel = Channel::new(Box::new(CborWriter { out: sink.clone() }));
+        let channel = Channel::new(Box::new(AccWriter { out: sink.clone() }));
         {
             let mut ctx = Ctx {
                 io: &channel,
@@ -995,9 +1022,7 @@ mod tests {
             f(&mut ctx);
         }
         let bytes = sink.0.lock().expect("sink").clone();
-        let mut reader = CborReader {
-            reader: Cursor::new(bytes),
-        };
+        let mut reader = AccReader::new(Cursor::new(bytes));
         let mut frames = Vec::new();
         while let Some(frame) = reader.read() {
             frames.push(frame);
@@ -1006,20 +1031,17 @@ mod tests {
     }
 
     /// THE POINT OF THE WHOLE EXERCISE: the same content, encoded both ways, decodes to the
-    /// SAME value. The CBOR frame carries `{"$cbor": …}`; the JSON frame carries the envelope
+    /// SAME value. The acc frame carries `{"$acc": …}`; the JSON frame carries the envelope
     /// itself. Neither needs to be told which it is — the shape says.
     #[test]
     fn both_encodings_decode_to_the_same_content() {
         let content = content();
-        let cbor_document = {
-            let mut buf = Vec::new();
-            ciborium::into_writer(&content, &mut buf).expect("cbor document");
-            buf
-        };
+        let acc_document =
+            induction_protocol::encode_acc_value(&content).expect("acc content document");
 
-        let frames = emit_through_cbor_pipe(|ctx| {
+        let frames = emit_through_acc_pipe(|ctx| {
             ctx.emit("ui:turn.done", content.clone()).expect("emit");
-            ctx.emit_bytes("ui:turn.done", &cbor_document)
+            ctx.emit_bytes("ui:turn.done", &acc_document)
                 .expect("emit_bytes");
         });
         assert_eq!(frames.len(), 2, "one frame each: {frames:?}");
@@ -1038,29 +1060,31 @@ mod tests {
         );
         let bytes = super::payload_bytes(&encoded["data"]).expect("the byte path is tagged");
         assert_eq!(
-            bytes, cbor_document,
+            bytes, acc_document,
             "the bytes survive the wrapper verbatim"
         );
 
         // …and the two decoded contents are EQUAL.
-        let from_bytes: Value = ciborium::from_reader(bytes.as_slice()).expect("decode");
+        let (from_bytes, lifted) =
+            induction_protocol::decode_acc_value(bytes.as_slice()).expect("decode");
+        assert!(lifted.is_none(), "the content carries no byte cell");
         assert_eq!(from_bytes, content);
         assert_eq!(
             from_bytes, plain["data"],
-            "the CBOR path decodes to exactly what the JSON path sent"
+            "the acc path decodes to exactly what the JSON path sent"
         );
     }
 
-    /// NO BASE64 ON THE CBOR PATH: the payload's own bytes are on the wire, contiguously, and
+    /// NO BASE64 ON THE ACC PATH: the payload's own bytes are on the wire, contiguously, and
     /// the wrapper's text is nowhere in them. This is the measurement the whole change exists
-    /// for — the wrapper costs a third of the payload, and a CBOR link does not need it.
+    /// for — the wrapper costs a third of the payload, and an acc link does not need it.
     #[test]
-    fn a_cbor_link_carries_the_payload_as_a_byte_string() {
+    fn an_acc_link_carries_the_payload_as_a_byte_cell() {
         // Long enough that a 4- or 8-character base64 fragment could not appear by accident,
         // and not text, so no codec could have chosen the readable spelling.
         let document: Vec<u8> = (0u16..96).map(|i| (i * 7 % 251) as u8).collect();
         let sink = Sink::default();
-        let channel = Channel::new(Box::new(CborWriter { out: sink.clone() }));
+        let channel = Channel::new(Box::new(AccWriter { out: sink.clone() }));
         {
             let mut ctx = Ctx {
                 io: &channel,
@@ -1076,20 +1100,18 @@ mod tests {
                 .any(|w| w == document.as_slice()),
             "the payload's bytes are on the wire"
         );
-        let base64 = super::cbor_payload(&document)[super::CBOR_PAYLOAD_KEY]
+        let base64 = super::acc_payload(&document)[super::ACC_PAYLOAD_KEY]
             .as_str()
             .expect("the mapping holds base64 text")
             .to_string();
         assert!(
             !wire.windows(base64.len()).any(|w| w == base64.as_bytes()),
-            "a CBOR link must not carry the base64 spelling"
+            "an acc link must not carry the base64 spelling"
         );
 
         // And the frame a `Value`-typed reader sees is the frame a JSON peer would have sent:
         // the lift is a transport fact, not a shape its consumers can observe.
-        let mut reader = CborReader {
-            reader: Cursor::new(wire),
-        };
+        let mut reader = AccReader::new(Cursor::new(wire));
         let frame = reader.read().expect("one frame");
         assert_eq!(
             super::payload_bytes(&frame["host"]["args"]["data"]),
@@ -1122,7 +1144,7 @@ mod tests {
         let data = frame["host"]["args"]["data"].clone();
         assert_eq!(super::payload_bytes(&data), Some(document.clone()));
         assert_eq!(
-            super::cbor_payload(&document),
+            super::acc_payload(&document),
             data,
             "one wrapper, both codecs"
         );
@@ -1137,7 +1159,9 @@ mod tests {
         assert_eq!(args["tag"], serde_json::json!("compress:7"));
         assert_eq!(args["durable"], serde_json::json!(true));
         // The default the caller writes out: a memory-tier wake says so rather than omitting.
-        assert_eq!(timer_args(1, "t", false)["durable"], serde_json::json!(false));
+        assert_eq!(
+            timer_args(1, "t", false)["durable"],
+            serde_json::json!(false)
+        );
     }
-
 }

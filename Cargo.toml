@@ -19,7 +19,8 @@ license = "MIT"
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ciborium = "0.2"
+# The binary link codec's value format (ADR-0004: the link codec is acc; CBOR retired).
+acc = { git = "https://github.com/orbsh/acc", branch = "main" }
 base64 = "0.22"
 anyhow = "1"
 tokio = { version = "1", features = [

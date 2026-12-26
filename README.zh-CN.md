@@ -17,9 +17,9 @@
 
 | crate | 承载什么 | 依赖 |
 | --- | --- | --- |
-| `induction-protocol` | 帧、ctx 臂名、tier 词汇、schema 面、codec 声明 | `serde`、`serde_json`、`ciborium` |
+| `induction-protocol` | 帧、ctx 臂名、tier 词汇、schema 面、codec 声明 | `serde`、`serde_json`、`acc`、`base64` |
 | `induction-host` | 带预算的会话 I/O、ctx 臂路由（`HostOps`）、进程适配器（PDEATHSIG + `kill_on_drop`）、常量退避 supervisor | protocol + `tokio` + `libc` |
-| `induction-guest` | Rust guest 面：`Guest` builder、typed `Ctx`、主循环、分发、schema 应答 | protocol + `serde_json` + `ciborium` + `anyhow` |
+| `induction-guest` | Rust guest 面：`Guest` builder、typed `Ctx`、主循环、分发、schema 应答 | protocol + `serde_json` + `acc` + `anyhow` |
 
 ## 最小宿主
 
@@ -96,9 +96,10 @@ iterate 生产者与 lifecycle hook。
   即终止的流（ADR-0036）——两种模式共用一条线路形状，流关联从 `done` 导出，
   不靠 `stream_id` 字段。
 - **codec 声明**（`encoding.rs`）：`INDUCTION_ENCODING` 环境变量
-  （`json` | `cbor`；缺失或未知回退 json——坏值绝不弄垮会话），一会话一
+  （`json` | `acc`；缺失或未知回退 json——坏值绝不弄垮会话），一会话一
   codec、从不逐帧协商。声明走 env 不走 argv：fifo 形 spawn spec 只传作者
-  自己的参数，运行时追加 argv 会破坏作者设定的 arity。
+  自己的参数，运行时追加 argv 会破坏作者设定的 arity。`cbor` 是二进制
+  codec 的已退役拼写：解析为 `acc`，不再写出（ADR-0004）。
 - **预算与驱动**（`session.rs`、`supervise.rs`）：握手与写帧恒带预算
   （默认 5s；写停滞 = 帧未落地——host 持有 cursor 时不得前进）。读分两种
   形态是刻意的：握手与探测带预算读，驱动循环**不带**——流式 guest 可以
@@ -113,13 +114,17 @@ iterate 生产者与 lifecycle hook。
   臂分发，单一归属，每个 host 在其上塑自己的 codec（WS id 配对、管道
   带内）。
 
-## stdout 可以是二进制吗？（CBOR）
+## stdout 可以是二进制吗？（acc）
 
-可以——CBOR 是已落地的编码，不是愿景。`CborCodec` 把 `ciborium` 文档直写
-stdout，stdin 同法读。CBOR **自定界**：每个文档自带长度信息，解析器知道
-文档在哪结束——不需要换行分帧（那是 JSON 模式的装置），也不需要长度前缀，
-文档连着写即可。host 声明 `Encoding::Cbor`（经 env 传给 child），两侧同
-codec。对高频小帧流（token delta），CBOR 免去逐帧 JSON 的引号与转义开销。
+可以——`acc` 是二进制编码（ADR-0004 用 acc 取代了 CBOR）。guest 的
+`AccWriter` 把一帧一个 acc variant 值直写 stdout，`AccReader` 同法读 stdin。
+variant 值**自定界**：头部带 payload 长度，解析器知道值在哪结束——不需要
+换行分帧（那是 JSON 模式的装置），也不需要长度前缀，也没有版本字节（codec
+按链路经 env 声明），值连着写即可。host 声明 `Encoding::Acc`（经 env 传给
+child），两侧同 codec。不透明载荷（`Ctx::emit_bytes`）在 acc 链路上是原生
+variant byte cell，在 JSON 链路上是 `{"$acc": "<base64>"}`。同一套值模型
+（null/bool/整数/f64/str/bytes/数组/字符串键 map）就是 fluxen、okm、effector
+与 aura 已在用的那套，栈里不再有第二种二进制格式。
 
 ## Tests
 

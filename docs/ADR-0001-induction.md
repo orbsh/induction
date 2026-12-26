@@ -44,7 +44,7 @@ codec.
 
 Dependency whitelist, enforced by review (the workspace file states it):
 
-- `induction-protocol` — `serde`, `serde_json`, `ciborium`. Nothing else, ever.
+- `induction-protocol` — `serde`, `serde_json`, `acc`, `base64`. Nothing else, ever (ADR-0004 replaced `ciborium` with `acc`: the link's binary codec is acc's variant layer).
 - `induction-guest` — the above + `anyhow`.
 - `induction-host` — protocol + `tokio` (rt/io/process/sync/time) + `libc`
   (one `prctl` call).
@@ -75,8 +75,9 @@ aura's uploaded-booth path needs introspection collectors and a blob store).
 ### 3. Canonical wire choices (union of what shipped, one spelling chosen)
 
 - **Codec** — declared by the parent through `INDUCTION_ENCODING`
-  (`"json"`|`"cbor"`; absent or unknown → json; a bad value never fails a
-  link). An env, not an argv: fifo-shaped specs pass the author's own
+  (`"json"`|`"acc"`; absent or unknown → json; a bad value never fails a
+  link; `cbor` is the retired binary spelling, parsed as `acc` — ADR-0004).
+  An env, not an argv: fifo-shaped specs pass the author's own
   arguments.
 - **Arms** — the ADR-0043 ctx members as dotted method paths, adopted verbatim
   (`invoke`, `iterate.start/next/dispose`, `store`, `emit`,

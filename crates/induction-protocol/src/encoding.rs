@@ -2,8 +2,13 @@
 //!
 //! The codec is declared by the parent through [`ENCODING_ENV`], one encoding
 //! per link's life (never negotiated per frame). Both encodings carry the
-//! same `Value`-shaped frames: JSON is newline-delimited text; CBOR is one
-//! self-delimited document per frame (no length prefix, no terminator).
+//! same `Value`-shaped frames: JSON is newline-delimited text; `acc` is one
+//! self-delimiting acc variant value per frame (no length prefix, no
+//! terminator) — the same wire the rest of the stack already speaks.
+//!
+//! `cbor` was the retired spelling of the binary codec. It is accepted on
+//! input as an alias for `acc` (persisted declarations, an environment written
+//! by an older host) and never emitted; there is no CBOR codec any more.
 
 /// The environment variable that carries the declared codec to the child.
 ///
@@ -24,8 +29,10 @@ pub enum Encoding {
     /// Newline-delimited JSON — the stdlib-reachable default.
     #[default]
     Json,
-    /// One self-delimited CBOR document per frame.
-    Cbor,
+    /// One self-delimiting acc variant value per frame (the binary codec;
+    /// the retired `cbor` spelling deserializes to this).
+    #[serde(alias = "cbor")]
+    Acc,
 }
 
 impl Encoding {
@@ -33,17 +40,18 @@ impl Encoding {
     pub fn as_str(self) -> &'static str {
         match self {
             Encoding::Json => "json",
-            Encoding::Cbor => "cbor",
+            Encoding::Acc => "acc",
         }
     }
 
     /// Decode the declared spelling. Unknown values are `None` — the caller
     /// falls back to [`Encoding::Json`]; an unrecognised codec name must not
-    /// fail a link (the shipped behaviour, kept deliberately).
+    /// fail a link (the shipped behaviour, kept deliberately). `cbor` parses
+    /// as [`Encoding::Acc`]: the binary codec's retired spelling.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "json" => Some(Encoding::Json),
-            "cbor" => Some(Encoding::Cbor),
+            "acc" | "cbor" => Some(Encoding::Acc),
             _ => None,
         }
     }
@@ -64,9 +72,15 @@ mod tests {
 
     #[test]
     fn spellings_round_trip() {
-        for e in [Encoding::Json, Encoding::Cbor] {
+        for e in [Encoding::Json, Encoding::Acc] {
             assert_eq!(Encoding::parse(e.as_str()), Some(e));
         }
+    }
+
+    #[test]
+    fn cbor_is_the_retired_binary_spelling() {
+        assert_eq!(Encoding::parse("cbor"), Some(Encoding::Acc));
+        assert_eq!(Encoding::Acc.as_str(), "acc");
     }
 
     #[test]

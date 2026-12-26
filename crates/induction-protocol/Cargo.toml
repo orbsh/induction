@@ -8,7 +8,7 @@ description = "The Induction wire vocabulary: typed frames, ctx arms, tier and s
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
-ciborium = { workspace = true }
+acc = { workspace = true }
 base64 = { workspace = true }
 
 [lints]
