@@ -5,7 +5,7 @@
 //! plain `fn(&mut Ctx, Value) -> anyhow::Result<Value>`; the shim owns
 //! everything else:
 //!
-//! - the main loop (JSON-lines or CBOR, chosen from [`ENCODING_ENV`] — the
+//! - the main loop (JSON-lines or acc, chosen from [`ENCODING_ENV`] — the
 //!   parent's declared codec crosses as an env, never as an argv),
 //! - the typed host frames (`{"host": {"type": …}}` → `host_reply`),
 //!   all framed through `induction-protocol` (one vocabulary, not a copy),

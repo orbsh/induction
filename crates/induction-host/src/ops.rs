@@ -37,8 +37,8 @@ pub trait HostOps: Send + Sync {
         ))
     }
 
-    /// `ctx.emit` whose payload arrived as OPAQUE BYTES — a CBOR byte string, the one
-    /// value a `Value` cannot hold. `data` is the emit payload with `null` where the
+    /// `ctx.emit` whose payload arrived as OPAQUE BYTES — an acc byte cell (type nibble 7),
+    /// the one value a `Value` cannot hold. `data` is the emit payload with `null` where the
     /// bytes sat; `bytes` says where that was and what they are.
     ///
     /// The default is the FALLBACK, and it is the right one for every host that has not
@@ -127,7 +127,7 @@ fn declined<'a>(arm: &'static str) -> OpsFuture<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Routed {
     /// A ctx arm was served; write this reply back. The host shapes it for
-    /// its own codec — JSON-lines hosts `to_line()`, CBOR hosts `to_value()`
+    /// its own codec — JSON-lines hosts `to_line()`, acc hosts `to_value()`
     /// — the arm dispatch itself is codec-blind (one core for every
     /// transport, below).
     Reply(Reply),
@@ -142,7 +142,7 @@ pub enum Routed {
 
 /// Serve one decoded guest frame: route the arm to `ops`, hand back the
 /// reply when the arm carries one. This is the codec-independent core —
-/// a JSON-lines host drives it through [`route_line`], a CBOR host decodes
+/// a JSON-lines host drives it through [`route_line`], an acc host decodes
 /// its documents to `Value`s and drives it directly.
 pub async fn route_frame(ops: &dyn HostOps, frame: GuestFrame) -> Routed {
     let host = match frame {

@@ -283,7 +283,7 @@ fn reply_shapes_and_the_error_key() {
         Reply::error("boom").to_line(),
         r#"{"host_reply":{"error":"boom"}}"#
     );
-    // the Value form is the same shape (a CBOR host writes this)
+    // the Value form is the same shape (an acc host writes this)
     assert_eq!(
         Reply::ok(serde_json::json!({"n":1})).to_value(),
         serde_json::json!({"host_reply": {"ok": {"n": 1}}})

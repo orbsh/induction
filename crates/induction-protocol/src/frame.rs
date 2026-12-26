@@ -301,7 +301,7 @@ pub struct HostFrame {
     pub args: Value,
     pub op: Option<Value>,
     pub raw: Value,
-    /// Set when this frame's payload arrived as a CBOR BYTE STRING — the one value a
+    /// Set when this frame's payload arrived as an ACC BYTE CELL — the one value a
     /// `serde_json::Value` cannot hold. `args` keeps the frame's JSON shape with `null` where the
     /// bytes sat; this says where that was and what the bytes are ([`FrameBytes`]).
     ///
@@ -410,7 +410,7 @@ impl HostFrame {
             args: host.get("args").cloned().unwrap_or(Value::Null),
             op: host.get("op").cloned(),
             raw: host.clone(),
-            // A `Value` has no bytes to lift: the caller that decoded a CBOR document attaches
+            // A `Value` has no bytes to lift: the caller that decoded an acc value attaches
             // them (`split_bytes` says which frame they belong to). Keeping the field here as
             // `None` is what makes a JSON peer's frame byte-identical to what it always was.
             bytes: None,
@@ -548,7 +548,7 @@ impl Reply {
         Reply::Error(msg.into())
     }
 
-    /// The frame as a value — what a CBOR host writes (`to_line` is the
+    /// The frame as a value — what an acc host writes (`to_line` is the
     /// JSON-lines form of the same shape).
     pub fn to_value(&self) -> Value {
         match self {
@@ -639,7 +639,7 @@ pub enum GuestFrame {
     Result(ResultFrame),
 }
 
-/// Decode one guest frame from an already-parsed value (a CBOR host's
+/// Decode one guest frame from an already-parsed value (an acc host's
 /// decoded document, a test's json! literal). `None` = decode failure
 /// (version mismatch signal): an unrecognised shape is never silently
 /// absorbed.

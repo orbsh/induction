@@ -16,7 +16,7 @@
 //! ## Wire facts (all taken from shipped code, nothing invented here)
 //!
 //! - **Codec declaration**: the child learns the frame encoding from the
-//!   [`ENCODING_ENV`] environment variable (`"json"` | `"cbor"`; absent or
+//!   [`ENCODING_ENV`] environment variable (`"json"` | `"acc"`; `cbor` is the retired
 //!   unknown = json — a bad value never fails a link). An env, not an argv:
 //!   the fifo-shaped spawn specs pass exactly the author's own arguments, and a
 //!   runtime-appended argv would break the author's arity.
