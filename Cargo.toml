@@ -8,7 +8,7 @@ members = [
 
 [workspace.package]
 edition = "2024"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT"
 
 # Dependency whitelist (ADR-0001 §"boundary"): the protocol and guest halves
