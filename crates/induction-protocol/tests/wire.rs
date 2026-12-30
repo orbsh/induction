@@ -172,10 +172,10 @@ fn arm_vocabulary_is_the_frozen_adr_0043_set() {
         // to stop.
         "stop.poll",
         "stop.clear",
-        // Added 2026-12-02 with the dispatch door (aura ADR-0056): a guest hands its host a
+        // Added 2026-12-02 with the submit door (aura ADR-0056 as amended by ADR-0065 §5): a guest hands its host a
         // job envelope and reads the outcome. It is an arm and not an event for the same
         // reason `stop` is — the answer belongs to the call that asked.
-        "dispatch",
+        "submit",
     ];
     assert_eq!(Arm::ALL.len(), want.len());
     for (arm, name) in Arm::ALL.into_iter().zip(want) {

@@ -177,15 +177,15 @@ impl Ctx<'_> {
         self.emit(event, acc_payload(bytes))
     }
 
-    /// `ctx.dispatch` — hand the host a job and read its outcome (aura ADR-0056).
+    /// `ctx.submit` — hand the host a job and read its outcome (aura ADR-0056 as amended by ADR-0065 §5).
     ///
     /// The argument is the envelope as this booth assembled it (id, scope, ops,
     /// resources, placement). The host fills the submitting booth, so anything
     /// under `booth` is ignored — a booth cannot name whose state the results
     /// become. The call BLOCKS: the host runs the job in a realm of its own and
     /// answers with the outcome, which is what a turn's audit reads.
-    pub fn dispatch(&mut self, job: Value) -> anyhow::Result<Value> {
-        self.send(HostFrame::new(Arm::Dispatch, job))
+    pub fn submit(&mut self, job: Value) -> anyhow::Result<Value> {
+        self.send(HostFrame::new(Arm::Submit, job))
     }
 
     /// `ctx.store` — one collection instruction as data (the guest never parses

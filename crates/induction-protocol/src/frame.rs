@@ -222,10 +222,10 @@ pub enum Arm {
     StopPoll,
     /// `ctx.stop.clear` — the activation answered the request.
     StopClear,
-    /// `ctx.dispatch` — hand the host a job and read its outcome (aura ADR-0056).
+    /// `ctx.submit` — hand the host a job and read its outcome (aura ADR-0056 as amended by ADR-0065 §5).
     /// The payload is the job envelope as the guest assembled it; the host fills
     /// the submitting booth, so `booth` in the payload is ignored.
-    Dispatch,
+    Submit,
 }
 
 impl Arm {
@@ -244,7 +244,7 @@ impl Arm {
         Arm::Schema,
         Arm::StopPoll,
         Arm::StopClear,
-        Arm::Dispatch,
+        Arm::Submit,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -263,7 +263,7 @@ impl Arm {
             Arm::Schema => "schema",
             Arm::StopPoll => "stop.poll",
             Arm::StopClear => "stop.clear",
-            Arm::Dispatch => "dispatch",
+            Arm::Submit => "submit",
             }
     }
 

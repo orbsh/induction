@@ -49,8 +49,8 @@ fn the_arm_is_in_the_vocabulary_with_its_dotted_name() {
         15,
         "the arm set is enumerated: adding one is a protocol decision, not a name"
     );
-    // The fifteenth is the dispatch door (aura ADR-0056), added after this test's list.
-    assert_eq!(Arm::parse("dispatch"), Some(Arm::Dispatch));
+    // The fifteenth is the submit door (aura ADR-0056 as amended by ADR-0065 §5), added after this test's list.
+    assert_eq!(Arm::parse("submit"), Some(Arm::Submit));
     assert!(
         Arm::StopPoll.has_reply(),
         "a bit has to come back as a value"

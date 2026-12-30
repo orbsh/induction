@@ -110,12 +110,12 @@ pub trait HostOps: Send + Sync {
         declined("stop.clear")
     }
 
-    /// `ctx.dispatch` — the guest hands the host a job envelope and reads the
+    /// `ctx.submit` — the guest hands the host a job envelope and reads the
     /// outcome (aura ADR-0056). A host that cannot run jobs says so rather than
     /// answering an empty outcome: a job that silently did nothing is worse than
     /// a call that failed.
-    fn dispatch<'a>(&'a self, _job: &'a Value) -> OpsFuture<'a> {
-        declined("dispatch")
+    fn submit<'a>(&'a self, _job: &'a Value) -> OpsFuture<'a> {
+        declined("submit")
     }
 }
 
@@ -198,7 +198,7 @@ pub async fn route_frame(ops: &dyn HostOps, frame: GuestFrame) -> Routed {
         Arm::Schema => Routed::Reply(ops.schema().await.into_reply()),
         Arm::StopPoll => Routed::Reply(ops.stop_poll(&host.args).await.into_reply()),
         Arm::StopClear => Routed::Reply(ops.stop_clear(&host.args).await.into_reply()),
-        Arm::Dispatch => Routed::Reply(ops.dispatch(&host.args).await.into_reply()),
+        Arm::Submit => Routed::Reply(ops.submit(&host.args).await.into_reply()),
     }
 }
 
