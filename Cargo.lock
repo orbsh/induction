@@ -4,8 +4,8 @@ version = 4
 
 [[package]]
 name = "acc"
-version = "0.11.0"
-source = "git+https://github.com/orbsh/acc?branch=main#aa1594bc5848ba26ba78ea82175d304237a7b5f9"
+version = "0.12.2"
+source = "git+https://github.com/orbsh/acc?branch=main#c494ecb627642eb378a40e6a83b18dc19391356f"
 dependencies = [
  "ryu",
  "thiserror",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "induction-guest"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "acc",
  "anyhow",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "induction-host"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "induction-protocol",
  "libc",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "induction-protocol"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "acc",
  "base64",
